@@ -139,7 +139,8 @@ blargh --in src --out html
 
 ## Writing Guidelines
 
-- NEVER use em-dashes. Start a new sentence, or if you must, use a colon.
+- NEVER use em-dashes. Start a new sentence instead.
+- Avoid colons in prose. Start a new sentence, or use a comma or "like"/"since". Colons only before code blocks or lists.
 - Always add <img> and <video> with lazy loading
 
 ## Dictation Workflow
