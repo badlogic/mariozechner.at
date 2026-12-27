@@ -196,6 +196,8 @@
             }
             if (spec.light) node.dataset.light = spec.light;
             else delete node.dataset.light;
+            if (spec.tone) node.dataset.tone = spec.tone;
+            else delete node.dataset.tone;
             if (spec.onclick) node.dataset.clickable = "";
             else delete node.dataset.clickable;
             if (spec.title) node.title = spec.title;
@@ -252,8 +254,8 @@
         back.addEventListener("click", () => go(step - 1));
         next.addEventListener("click", () => go(step + 1));
 
-        // Sends a dot along a wire (`reverse`: from its end), resolving when it arrives.
-        function pulse(id, reverse, tone) {
+        // Sends a dot along a wire (`reverse`: from its end) in `ms`, resolving when it arrives.
+        function pulse(id, reverse, tone, ms = 520) {
             const path = nodes.get(id);
             if (!path || path.classList.contains("rs-leave")) return Promise.resolve();
             const dot = document.createElementNS(SVG_NS, "circle");
@@ -262,7 +264,7 @@
             if (tone) dot.style.fill = `var(--rs-${tone})`;
             wires.append(dot);
             const length = path.getTotalLength();
-            const duration = reduced() ? 1 : 520;
+            const duration = reduced() ? 1 : ms;
             return new Promise((resolve) => {
                 const begin = performance.now();
                 function frame(now) {
@@ -778,6 +780,424 @@
         });
     }
 
-    const inits = { world: initWorld, hosts: initHosts, plugins: initPlugins };
+    // ---------------------------------------------------------------------------------------------
+    // Figure 4: how Chord works. Hosts, the server's document, references, objects per principal, a reload while a call
+    // runs, a server restart. The code it shows is the tutorial's counter.
+
+    function initChord(root) {
+        const PM = { x: 16, y: 20, w: 180, h: 150 };
+        const PA = { x: 16, y: 214, w: 180, h: 150 };
+        const SV = { x: 236, y: 20, w: 248, h: 344 };
+        const WK = { x: 514, y: 117, w: 170, h: 150 };
+        const REFS = { pm: PM, pa: PA, wk: WK };
+        const OBJ = { pm: "m", pa: "a", wk: "w" };
+
+        let count;
+        let seen;
+        let arminWrites;
+        let version;
+        let busy;
+        let down;
+        let failing;
+        let note;
+        let reloadNote;
+        let restartNote;
+        let parked;
+        function reset() {
+            count = 3;
+            seen = { pm: 3, pa: 3, wk: 3 };
+            arminWrites = false;
+            version = 1;
+            busy = false;
+            down = false;
+            failing = false;
+            note = { pm: "", pa: "", wk: "" };
+            reloadNote = "";
+            restartNote = "";
+            parked = [];
+        }
+        reset();
+
+        const stepOf = (v) => (v % 2 === 1 ? 1 : 10);
+        const writes = (h) => h !== "pa" || arminWrites;
+
+        function hosts(phase) {
+            const specs = [
+                { id: "sv", kind: "box", ...SV, label: "Server", sub: "your machine", light: down ? "dim" : undefined },
+                { id: "pm", kind: "box", ...PM, label: "Page", sub: "Mario's laptop", delay: 120 },
+                { id: "pa", kind: "box", ...PA, label: "Page", sub: "Armin's phone", delay: 200 },
+                { id: "wk", kind: "box", ...WK, label: "Worker", sub: "Pi, an agent", delay: 280 },
+            ];
+            if (phase < 2) {
+                const tone = "faint";
+                specs.push({ id: "l-pm", kind: "wire", tone, points: [[PM.x + PM.w, 95], [SV.x, 95]], delay: 400 });
+                specs.push({ id: "l-pa", kind: "wire", tone, points: [[PA.x + PA.w, 289], [SV.x, 289]], delay: 450 });
+                specs.push({ id: "l-wk", kind: "wire", tone, points: [[WK.x, 192], [SV.x + SV.w, 192]], delay: 500 });
+                specs.push({ id: "t-links", kind: "text", text: "links", x: 202, y: 100, w: 40, h: 16, delay: 600 });
+            }
+            return specs;
+        }
+
+        function data(phase) {
+            if (phase < 1) return [];
+            return [
+                { id: "tally", kind: "square", icon: "memory", x: 336, y: 168, w: 48, h: 48, label: "Tally", light: down ? "dim" : "on", delay: 100 },
+                { id: "doc", kind: "square", text: String(count), x: 336, y: 286, w: 48, h: 48, label: "document", light: "active", delay: 250, title: "The count document, in the server's store" },
+                { id: "t-doc", kind: "wire", tone: down ? "dashed" : undefined, points: [[360, 216], [360, 286]], delay: 350 },
+            ];
+        }
+
+        function references(phase) {
+            if (phase < 2) return [];
+            const specs = [];
+            const showGrants = phase >= 3;
+            const views = { m: [256, 75, "Mario"], a: [256, 269, "Armin"], w: [424, 172, "Pi"] };
+            for (const [o, [x, y, who]] of Object.entries(views)) {
+                const h = o === "m" ? "pm" : o === "a" ? "pa" : "wk";
+                specs.push({
+                    id: `c-${o}`,
+                    kind: "square",
+                    icon: "counter-1",
+                    x,
+                    y,
+                    w: 40,
+                    h: 40,
+                    label: who,
+                    light: down ? "dim" : "on",
+                    badge: showGrants ? (writes(h) ? "check" : "eye") : undefined,
+                    title: `${who}'s Counter`,
+                    delay: 150,
+                });
+            }
+            const wire = down ? "dashed" : undefined;
+            specs.push({ id: "v-m", kind: "wire", tone: wire, points: [[296, 95], [360, 95], [360, 168]], delay: 300 });
+            specs.push({ id: "v-a", kind: "wire", tone: wire, points: [[296, 289], [316, 289], [316, 200], [336, 200]], delay: 350 });
+            specs.push({ id: "v-w", kind: "wire", tone: wire, points: [[424, 192], [384, 192]], delay: 400 });
+            specs.push({ id: "r-pm", kind: "wire", tone: wire, points: [[PM.x + PM.w, 95], [256, 95]], delay: 450 });
+            specs.push({ id: "r-pa", kind: "wire", tone: wire, points: [[PA.x + PA.w, 289], [256, 289]], delay: 500 });
+            specs.push({ id: "r-wk", kind: "wire", tone: wire, points: [[WK.x, 192], [464, 192]], delay: 550 });
+            for (const [h, box] of Object.entries(REFS)) {
+                specs.push({
+                    id: `ref-${h}`,
+                    kind: "square",
+                    text: String(seen[h]),
+                    x: box.x + 16,
+                    y: box.y + 44,
+                    w: 44,
+                    h: 44,
+                    light: down ? "dim" : "on",
+                    title: "A reference to the Counter",
+                    delay: 200,
+                });
+                if (h === "wk") {
+                    specs.push({ id: "b-wk", kind: "button", label: "Ask Pi", x: box.x + 72, y: box.y + 53, w: 80, h: 26, disabled: busy, onclick: () => count1("wk"), delay: 300 });
+                } else if (writes(h)) {
+                    specs.push({ id: `b-${h}`, kind: "button", label: "+1", x: box.x + 72, y: box.y + 53, w: 48, h: 26, disabled: busy, onclick: () => count1(h), delay: 300 });
+                }
+                const line = note[h] || (showGrants ? (writes(h) ? "may increment" : "read only") : writes(h) ? "live" : "live, read only");
+                specs.push({ id: `n-${h}`, kind: "text", text: line, tone: /^(finished|increment\(\) on)/.test(line) ? "blue" : undefined, x: box.x + 16, y: box.y + 100, w: box.w - 24, h: 34 });
+            }
+            return specs;
+        }
+
+        function controls(phase) {
+            const specs = [];
+            if (phase === 3) {
+                specs.push({ id: "b-role", kind: "button", label: arminWrites ? "Make Armin a guest" : "Make Armin a writer", x: PA.x, y: PA.y + PA.h + 14, w: 180, h: 28, onclick: toggleArmin });
+            }
+            if (phase >= 4) {
+                const label = failing ? `counter v${version + 1} ✗` : `counter v${version}`;
+                specs.push({ id: "chip", kind: "chip", text: label, tone: failing ? "coral" : version % 2 === 1 ? "blue" : "yellow", x: 396, y: 299, w: 80, h: 22, delay: 200, title: "The plugin's code on the server" });
+            }
+            if (phase === 4) {
+                specs.push({ id: "b-reload", kind: "button", label: "Reload the plugin", x: WK.x, y: WK.y + WK.h + 20, w: WK.w, h: 28, disabled: busy, onclick: reload });
+                specs.push({ id: "b-typo", kind: "button", label: "Reload with a typo", x: WK.x, y: WK.y + WK.h + 58, w: WK.w, h: 28, disabled: busy, onclick: typo });
+            }
+            if (phase === 5) {
+                specs.push({ id: "b-restart", kind: "button", label: "Restart the server", x: WK.x, y: WK.y + WK.h + 20, w: WK.w, h: 28, disabled: busy || down, onclick: restart });
+            }
+            return specs;
+        }
+
+        const layout = (phase) => () => [...hosts(phase), ...data(phase), ...references(phase), ...controls(phase)];
+
+        const FAST = 260;
+
+        // Everyone's reference follows the server's commit: Tally, then each principal's object, then each host.
+        async function fanOut() {
+            await stage.pulse("t-doc", true, undefined, FAST);
+            stage.flash("tally");
+            await Promise.all(["m", "a", "w"].map((o) => stage.pulse(`v-${o}`, true, undefined, FAST)));
+            await Promise.all(Object.keys(REFS).map((h) => stage.pulse(`r-${h}`, true, undefined, FAST)));
+            for (const h of Object.keys(REFS)) seen[h] = count;
+            stage.render();
+            for (const h of Object.keys(REFS)) stage.flash(`ref-${h}`);
+        }
+
+        // A call from host `h`: to its principal's object, through Tally into the document, back to everyone.
+        async function call(h, flight, step) {
+            if (flight) await flight;
+            else await stage.pulse(`r-${h}`, false, undefined, FAST);
+            await stage.pulse(`v-${OBJ[h]}`, false, undefined, FAST);
+            await stage.pulse("t-doc", false, undefined, FAST);
+            count += step;
+            stage.render();
+            stage.flash("doc");
+            await fanOut();
+        }
+
+        async function count1(h) {
+            if (busy) return;
+            if (down) {
+                note[h] = "call parked";
+                parked.push(h);
+                stage.render();
+                return;
+            }
+            busy = true;
+            stage.render();
+            if (h === "wk") {
+                const text = "tools.counter__\n  increment()";
+                for (let i = 0; i <= text.length; i += 3) {
+                    note.wk = text.slice(0, i);
+                    stage.render();
+                    await wait(reduced() ? 0 : 16);
+                }
+                note.wk = text;
+            }
+            await call(h, undefined, stepOf(version));
+            if (h === "wk") note.wk = "tools.counter__\n  increment() ✓";
+            else note[h] = "";
+            busy = false;
+            stage.render();
+        }
+
+        async function toggleArmin() {
+            arminWrites = !arminWrites;
+            stage.render();
+            stage.flash("c-a");
+            await stage.pulse("r-pa", true, "yellow");
+            stage.flash("ref-pa");
+        }
+
+        async function reload() {
+            if (busy) return;
+            busy = true;
+            const old = version;
+            note.pm = `increment() on v${old}`;
+            reloadNote = "";
+            stage.render();
+            // Mario's call is on its way when the new code lands.
+            const flight = stage.pulse("r-pm", false, "blue", reduced() ? 1 : 1500);
+            await wait(reduced() ? 0 : 600);
+            version += 1;
+            stage.render();
+            for (const id of ["tally", "c-m", "c-a", "c-w"]) stage.flash(id);
+            await call("pm", flight, stepOf(old));
+            note.pm = `finished on v${old}, +${stepOf(old)}`;
+            reloadNote = `Mario's call finished on v${old}. Same document, same references, and v${version} counts by ${stepOf(version)}. Press +1.`;
+            busy = false;
+            stage.render();
+        }
+
+        async function typo() {
+            if (busy) return;
+            busy = true;
+            failing = true;
+            reloadNote = `The new factory threw while staging, so nothing changed. v${version} keeps running, and the reload report names the error.`;
+            stage.render();
+            await wait(reduced() ? 0 : 1600);
+            failing = false;
+            busy = false;
+            stage.render();
+        }
+
+        async function restart() {
+            if (busy || down) return;
+            down = true;
+            restartNote = "";
+            for (const h of Object.keys(REFS)) note[h] = "loading, value kept";
+            stage.render();
+            // While it's down, +1 stays clickable: those calls park until the reference is live again.
+            await wait(reduced() ? 0 : 2400);
+            busy = true;
+            down = false;
+            stage.render();
+            stage.flash("doc");
+            await Promise.all(Object.keys(REFS).map((h) => stage.pulse(`r-${h}`, true, "calamine", 420)));
+            for (const h of Object.keys(REFS)) note[h] = "live again";
+            restartNote = "The server read the document back from its store, and every reference was held again.";
+            busy = false;
+            stage.render();
+            const queued = parked.splice(0);
+            for (const h of queued) {
+                busy = true;
+                await call(h, undefined, stepOf(version));
+                note[h] = "parked call ran";
+                busy = false;
+                stage.render();
+            }
+            if (queued.length > 0) {
+                restartNote = "Back with the document from its store. Every reference was held again, and the parked calls ran.";
+                stage.render();
+            }
+        }
+
+        const steps = [
+            {
+                sentence: "Every process and every screen is a host.",
+                caption: "The server on your machine, a worker per agent session, every tab, terminal and phone app, each linked to the server.",
+                enter: reset,
+                layout: layout(0),
+            },
+            {
+                sentence: "The server keeps the canonical data.",
+                caption: "The Tally object owns a document in the server's store, a SQLite file. Nobody touches it but Tally.",
+                layout: layout(1),
+            },
+            {
+                sentence: "Everyone else holds a reference.",
+                caption: "Each host asks for the Counter and gets a live reference to an object on the server. Press +1, or ask Pi.",
+                layout: layout(2),
+            },
+            {
+                sentence: "Objects exist per principal.",
+                caption: () =>
+                    arminWrites
+                        ? "Armin's grant changed. His object was rebuilt, his reference rebound, and the +1 came with it."
+                        : "Mario, Armin and Pi each have a Counter of their own. Armin is a guest, so his is granted nothing and has no increment.",
+                layout: layout(3),
+            },
+            {
+                sentence: "Reload the plugin while it runs.",
+                caption: () => reloadNote || "Press Reload. Mario's call is still on its way when the new code lands.",
+                enter: () => {
+                    reloadNote = "";
+                    note = { pm: "", pa: "", wk: "" };
+                },
+                layout: layout(4),
+            },
+            {
+                sentence: "Restart the server.",
+                caption: () =>
+                    restartNote ||
+                    (down
+                        ? "The links dropped. References keep their last value and wait, calls made now are parked. Try +1."
+                        : "A restart is a reload of everything, so let's do one."),
+                enter: () => {
+                    restartNote = "";
+                    note = { pm: "", pa: "", wk: "" };
+                },
+                layout: layout(5),
+            },
+        ];
+        const stage = createStage(root, { width: 700, height: 420, steps });
+    }
+
+    // ---------------------------------------------------------------------------------------------
+    // Figure 5: the same edit in Cordis and in Chord. A counter service with a plugin that injects it, and a counter
+    // object with a page's reference; save the file and see what each keeps.
+
+    function initSave(root) {
+        const L = { x: 16, y: 16, w: 326, h: 226 };
+        const R = { x: 358, y: 16, w: 326, h: 226 };
+        let value = 0;
+        let badgeOn = true;
+        let serviceOn = true;
+        let count = 0;
+        let seen = 0;
+        let version = 1;
+        let saves = 0;
+        let busy = false;
+        let left = "";
+        let right = "";
+
+        function layout() {
+            return [
+                { id: "l", kind: "box", ...L, label: "Cordis", sub: "one process" },
+                { id: "r", kind: "box", ...R, label: "Chord", sub: "a server and a page", delay: 100 },
+                { id: "l-chip", kind: "chip", text: `counter.ts v${version}`, tone: version % 2 === 1 ? "blue" : "yellow", x: L.x + 30, y: L.y + 36, w: 96, h: 20, delay: 200 },
+                { id: "svc", kind: "square", text: serviceOn ? String(value) : "", x: L.x + 50, y: L.y + 66, w: 56, h: 56, label: "ctx.counter", light: serviceOn ? "active" : "dim", delay: 250 },
+                { id: "badge", kind: "square", icon: "extension", x: L.x + 220, y: L.y + 72, w: 44, h: 44, label: "badge", light: badgeOn ? "on" : "dim", title: "A plugin with inject: ['counter']", delay: 300 },
+                { id: "w-inject", kind: "wire", tone: badgeOn && serviceOn ? undefined : "dashed", points: [[L.x + 220, L.y + 94], [L.x + 106, L.y + 94]], delay: 350 },
+                { id: "t-inject", kind: "text", text: "inject", x: L.x + 140, y: L.y + 76, w: 50, h: 16, delay: 400 },
+                { id: "l-log", kind: "text", text: left, x: L.x + 16, y: L.y + 150, w: L.w - 28, h: 66 },
+                { id: "rp", kind: "box", x: R.x + 14, y: R.y + 40, w: 92, h: 100, label: "Page", delay: 200 },
+                { id: "ref", kind: "square", text: String(seen), x: R.x + 38, y: R.y + 74, w: 44, h: 44, light: "on", title: "The page's reference", delay: 300 },
+                { id: "r-chip", kind: "chip", text: `counter v${version}`, tone: version % 2 === 1 ? "blue" : "yellow", x: R.x + 132, y: R.y + 46, w: 82, h: 20, delay: 200 },
+                { id: "obj", kind: "square", icon: "counter-1", x: R.x + 151, y: R.y + 74, w: 44, h: 44, label: "Counter", light: "on", delay: 300 },
+                { id: "doc", kind: "square", text: String(count), x: R.x + 246, y: R.y + 68, w: 56, h: 56, label: "document", light: "active", delay: 350 },
+                { id: "w-ref", kind: "wire", points: [[R.x + 82, R.y + 96], [R.x + 151, R.y + 96]], delay: 400 },
+                { id: "w-doc", kind: "wire", points: [[R.x + 195, R.y + 96], [R.x + 246, R.y + 96]], delay: 450 },
+                { id: "r-log", kind: "text", text: right, x: R.x + 16, y: R.y + 150, w: R.w - 28, h: 66 },
+                { id: "b-count", kind: "button", label: "+1 on both", x: 350 - 124, y: 256, w: 116, h: 30, disabled: busy, onclick: plus, delay: 500 },
+                { id: "b-save", kind: "button", label: "Save the file", x: 350 + 8, y: 256, w: 116, h: 30, disabled: busy, onclick: save, delay: 550 },
+            ];
+        }
+
+        async function plus() {
+            if (busy) return;
+            busy = true;
+            value += 1;
+            left = `counter.increment() // ${value}`;
+            stage.render();
+            stage.flash("svc");
+            await stage.pulse("w-ref", false, undefined, 280);
+            await stage.pulse("w-doc", false, undefined, 280);
+            count += 1;
+            stage.render();
+            stage.flash("doc");
+            await stage.pulse("w-doc", true, undefined, 280);
+            await stage.pulse("w-ref", true, undefined, 280);
+            seen = count;
+            right = `counter.increment() // ${seen}`;
+            busy = false;
+            stage.render();
+            stage.flash("ref");
+        }
+
+        async function save() {
+            if (busy) return;
+            busy = true;
+            saves += 1;
+            // Cordis: the old fiber is disposed, and with it every plugin that injected its service.
+            serviceOn = false;
+            badgeOn = false;
+            left = "counter disposed\nbadge disposed, it injects counter";
+            // Chord: the plugin's objects restart on the new code.
+            version += 1;
+            right = `demo.counter restarting on v${version}`;
+            stage.render();
+            stage.flash("obj");
+            await wait(reduced() ? 0 : 900);
+            value = 0;
+            serviceOn = true;
+            badgeOn = true;
+            left = "counter disposed\nbadge disposed, it injects counter\nnew counter, badge applied, value 0";
+            right = `demo.counter restarted on v${version}\ndocument kept, count ${count}\nreference still live, ${seen}`;
+            busy = false;
+            stage.render();
+            stage.flash("svc");
+            stage.flash("badge");
+        }
+
+        const stage = createStage(root, {
+            width: 700,
+            height: 296,
+            nav: false,
+            steps: [
+                {
+                    sentence: "The same counter, the same edit.",
+                    caption: () =>
+                        saves === 0
+                            ? "Count a few times, then save the file."
+                            : "Cordis started the counter and the plugin that injects it from a clean slate. Chord restarted the object, and the document and the page's reference stayed.",
+                    layout,
+                },
+            ],
+        });
+    }
+
+    const inits = { world: initWorld, hosts: initHosts, plugins: initPlugins, chord: initChord, save: initSave };
     for (const node of document.querySelectorAll("[data-rs]")) inits[node.dataset.rs](node);
 })();
