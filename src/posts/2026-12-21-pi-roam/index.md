@@ -18,6 +18,18 @@
 </div>
 
 <!-- DICTATION STARTS HERE -->
+<!--
+NOTES FOR NEXT TIME (Mario, 2026-12-27):
+- Intro section still needs fixing.
+- Chord section: pick the opening line. Options:
+  1. Chord lets you build apps out of plugins that hot reload, spread across a server and every screen that connects to it.
+  2. Chord is the foundation Pi Roam stands on: an app framework where everything is a plugin, every plugin can be swapped while the app runs, and the app spans many processes and screens.
+  3. Chord is what makes Pi Roam malleable: apps made of plugins that reload live, running across many hosts at once.
+- Dig deep into Chord vs. Cordis: many people said Pi Roam is "just DeepSeek Harness"; it isn't. Friendly tone, Cordis is excellent for what DSH uses it for, we had a bigger vision. Don't mention the size difference or the formal proof.
+- Sequencing: likely "How Chord works" (basic principles, with code showing how easy it is, where everything lives) BEFORE "Chord vs. Cordis".
+- Facts from the comparison: DSH vendors its own Cordis fork (@deepseek-ai/cordis 4.3.0, pinned to upstream rc.12, backports plus DSH patches, maintained by Cordis's author); DSH's HMR is a dev feature, off in headless/SDK/ACP builds; Cordis is one process (DSH joins a separate browser Cordis app via its own RPC); Cordis reload restarts dependents from a clean slate; no principals in Cordis (DSH added an owner-only check); persistence/versioning left to the app.
+- The old draft (concepts, figures, counter code) is in _old-draft.md for reuse.
+-->
 
 Back in September, my little family and I went to Disneyland, which has since become an annual tradition. I left my laptop at home.
 
@@ -51,6 +63,32 @@ Obviously, for that last part to work, I had to expose my little Pi Mobile serve
 <img src="media/multiplayer-phone.jpg" loading="lazy" style="max-width: 360px; display: block; margin: 0 auto;">
 <figcaption>A shared session on Pi Mobile, served from my phone through ngrok (<a href="https://x.com/badlogicgames/status/2106383122183196709">tweet</a>).</figcaption>
 </figure>
+
+I built most of this in two days, at night at Disneyland, on my phone, inside Pi Mobile, the good old pi-fashioned way. Everything that changed was immediately hot reloaded, courtesy of Chord.
+
+## Chord, stealing from the best
+
+Chord is a package that lets you build apps from hot-reloadable plugins distributed across multiple hosts.
+
+When I slopped together Pi Mobile at Disneyland, Chord was largely experimental and not in its final form. Chord is obviously not without peers. While I was busy working on pi-durable all summer, a lot of cool people built their own takes on malleable agents. My internet friend [Sawyer Hood](https://x.com/sawyerhood) built [bb](https://getbb.app), an agentic IDE that builds itself. [Tianyi Cui](https://x.com/tianyi) and his team at DeepSeek built [DeepSeek Harness](https://www.deepseek.com/en/harness) on top of [Cordis](https://github.com/cordiverse/cordis). But there are obviously some differences.
+
+On a side note, [Armin](https://lucumr.pocoo.org) and I had the good fortune to have a call with [Tianyi Cui](https://x.com/tianyi), where we exchanged war stories. What pi was for malleable TUI coding agents, DeepSeek Harness became for GUI agents. We hope to collaborate more in the future, around things like code mode, standards and so on.
+
+This is an extremely competitive industry, and the big labs close themselves off and act like the enemy of everybody else. We have found a niche where smart people work right next to us, and each of us shares what we learn while figuring out the best way to make this technology work. I think this is how the industry should actually work.
+
+### Chord vs. Cordis
+
+Chord and Cordis share a concept. Both are application frameworks where you compose an app from plugins that can be hot reloaded, and in both, a plugin's effects belong to the runtime, so removing a plugin cleans up after it without the plugin author writing an uninstall path. Cordis is excellent at what DeepSeek Harness uses it for. We just had a bigger vision of what we wanted the system to do, and that took a different design.
+
+- **One app across many hosts.** Cordis lives inside one process. DeepSeek Harness runs two separate Cordis apps, a Node host and a browser client, and connects them with an RPC layer of its own. In Chord, one app spans the server, a worker per session and every connected page. Everybody holds live references to the same objects, and the same contract works locally and across the network.
+- **Hot reload that keeps running.** When a Cordis service reloads, everything that depends on it restarts from a clean slate, and in-memory state is gone unless something longer-lived holds it. In DeepSeek Harness, hot reload is a development feature that's off in the headless, SDK and ACP builds. In Chord, a reload swaps a plugin's code in the running app. Stored data, connections and references survive, calls already running finish on the old code, and consumers keep their references and simply see the new code. If the new code fails, the old code keeps running.
+- **Who is calling.** Cordis has no notion of the caller. DeepSeek Harness added an owner-only check to its RPC layer. In Chord, every call carries its principal, objects exist per principal, and admission, permissions and revocation are part of the framework. That's what makes multi-user sharing possible in Pi Roam.
+- **Data that outlives the code.** Chord comes with a store, documents, tables, live queries and persisted jobs, and every contract, document and job carries a version with migrations. Hosts running different versions during a rollout get a visible mismatch instead of wrong data. Cordis leaves persistence and versioning to the app.
+
+### How Chord works
+
+<!-- TODO: illustrate where everything lives -->
+A host, in our lingo, is a process on some machine, a web page, a TUI or a mobile app. A central server coordinates the hosts and stores the canonical data. That data is synchronized to all connected hosts, so everybody sees the same world, and everybody mutates it through the server.
 
 <script>window.RS_ICONS = <%= roamIcons %>;</script>
 <script><%= roamJs %></script>
